@@ -76,11 +76,11 @@ function priceUsd(p,solUsd){return "$"+fmt((p||0)*solUsd*1e6,3)}
 
 function render(s){
   lastState=s;
-  const fresh=s.wsConnected&&s.updatedUtc&&(Date.now()-Date.parse(s.updatedUtc+"Z"))<180000;
+  const fresh=s.wsConnected&&s.updatedUtc&&(Date.now()-Date.parse(s.updatedUtc.replace(/Z+$/,"")+"Z"))<180000;
   const badge=$("live");
   badge.textContent=fresh?"live":(s.wsConnected?"syncing…":"feed down");
   badge.className="badge"+(fresh?" live":"");
-  $("upd").textContent="· updated "+new Date(Date.parse(s.updatedUtc+"Z")).toLocaleTimeString();
+  $("upd").textContent="· updated "+new Date(Date.parse(s.updatedUtc.replace(/Z+$/,"")+"Z")).toLocaleTimeString();
   const eq=s.eq||1000, pnl=eq-1000, su=s.solUsd||150;
   $("sEq").textContent="$"+fmt(eq);
   const pe=$("sPnl");pe.textContent=(pnl>=0?"+":"−")+"$"+fmt(Math.abs(pnl));pe.className="v mono "+(pnl>=0?"pos":"neg");
