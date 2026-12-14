@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PumpGrok Paper Desk</title>
+<style>
+:root{--bg:#0b0e14;--panel:#12161f;--line:#1f2531;--txt:#dbe2ee;--dim:#8a94a6;--green:#2ecc71;--red:#ff5d5d;--amber:#f2c94c;--blue:#5b9dff}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:14px;max-width:960px;margin:0 auto}
+h1{font-size:18px;letter-spacing:.3px}
+.sub{color:var(--dim);font-size:12px;margin-top:2px}
+.badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;background:#1a2030;color:var(--dim);margin-left:6px}
+.badge.live{color:var(--green)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:14px 0}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat .k{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+.stat .v{font-size:18px;font-weight:600;margin-top:3px}
+.pos,.neg{font-weight:600}
+.pos{color:var(--green)}.neg{color:var(--red)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:14px}
+section h2{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{color:var(--dim);text-align:left;font-weight:500;font-size:11px;text-transform:uppercase;padding:4px 6px;border-bottom:1px solid var(--line)}
+td{padding:5px 6px;border-bottom:1px solid #171c26;white-space:nowrap}
+td.wrap{white-space:normal;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.chip{display:inline-block;padding:1px 7px;border-radius:9px;font-size:10.5px;border:1px solid var(--line);margin-right:4px;color:var(--dim)}
+.chip.ok{color:var(--green);border-color:#1e4633}
+.chip.no{color:var(--red);border-color:#4d2323}
+canvas{width:100%;height:120px;display:block}
+.foot{color:var(--dim);font-size:11.5px;margin-top:10px;line-height:1.5}
+button{background:#1a2030;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer}
+.mono{font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px">
+  <div><h1>PumpGrok Paper Desk <span id="live" class="badge">connecting…</span></h1>
+  <div class="sub">Simulated buys on new pump.fun launches. No wallet, no real money.</div></div>
+  <button onclick="resetAll()">Reset session</button>
+</div>
+
+<div class="stats">
+  <div class="stat"><div class="k">Paper equity</div><div class="v mono" id="sEq">$1,000</div></div>
+  <div class="stat"><div class="k">Total P&L</div><div class="v mono" id="sPnl">$0.00</div></div>
+  <div class="stat"><div class="k">Win rate</div><div class="v mono" id="sWin">–</div></div>
+  <div class="stat"><div class="k">Open / Closed</div><div class="v mono" id="sTrades">0 / 0</div></div>
+  <div class="stat"><div class="k">Rugs dodged</div><div class="v mono" id="sRugs">0</div></div>
+</div>
+
+<section><h2>Equity curve</h2><canvas id="eq" width="900" height="120"></canvas></section>
+
+<section><h2>Open positions</h2>
+<table><thead><tr><th>Coin</th><th>Age</th><th>Bought</th><th>Price now</th><th>P&L</th><th>Peak</th></tr></thead>
+<tbody id="openBody"><tr><td colspan="6" class="sub" style="padding:10px">Waiting for the first qualifying launch…</td></tr></tbody></table></section>
+
+<section><h2>Closed trades</h2>
+<table><thead><tr><th>Coin</th><th>Held</th><th>Entry → Exit</th><th>P&L</th><th>Exit reason</th></tr></thead>
+<tbody id="closedBody"><tr><td colspan="5" class="sub" style="padding:10px">Nothing closed yet.</td></tr></tbody></table></section>
+
+<section><h2>Launch feed (filter verdicts)</h2>
+<table><thead><tr><th>Coin</th><th>Checks</th><th>Action</th></tr></thead>
+<tbody id="feedBody"></tbody></table></section>
+
+<div class="foot">
+Rules (PumpGrok defaults): buy within the first 90s once 3+ distinct wallets have bought, $50 per trade, max 3 open, $1,000 bankroll. Exits: +120% take-profit, −30% stop, 35% trailing from peak, 60 min max hold, instant exit on a liquidity pull (dev rug guard), auto-sell at graduation. 1% venue fee each side.<br>
+Paper only: the browser can't check LP-lock or sniper bundles on-chain, so those two checks are approximated by buyer activity. Sim runs while this tab is open; state survives refresh.
+</div>
+
+<script>
+const LS="pumpgrok_paper_v1", BUY_USD=50, MAX_OPEN=3, MAX_AGE=90, MIN_BUYERS=3,
+      TP=1.20, SL=-0.30, TRAIL=0.35, MAX_HOLD=3600, FEE=0.01, VENUE_VSOL=30.1;
+let cash=1000, positions=[], closed=[], eqHist=[], started=Date.now(), rugsDodged=0,
+    mints={}, solUsd=150, ws=null, tradesSeen=0, buysSeen=0;
+const $=id=>document.getElementById(id);
+
+function load(){try{const s=JSON.parse(localStorage.getItem(LS));if(s&&s.v===1){cash=s.cash;positions=s.positions;closed=s.closed;eqHist=s.eqHist;started=s.started;rugsDodged=s.rugsDodged||0;}}catch(e){}}
+function save(){try{localStorage.setItem(LS,JSON.stringify({v:1,cash,positions,closed:closed.slice(0,200),eqHist:eqHist.slice(-600),started,rugsDodged}))}catch(e){}}
+function resetAll(){if(confirm("Reset the paper session? Wipes trades and equity.")){localStorage.removeItem(LS);location.reload();}}
+
+function fmt(n,d=2){return n.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d})}
+function ago(ts){const s=(Date.now()-ts)/1000;if(s<60)return s.toFixed(0)+"s";if(s<3600)return (s/60).toFixed(1)+"m";return (s/3600).toFixed(1)+"h"}
+function esc(s){return String(s||"").replace(/[<>&]/g,"").slice(0,28)}
+
+fetch("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd").then(r=>r.json()).then(j=>{if(j.solana&&j.solana.usd)solUsd=j.solana.usd}).catch(()=>{});
+
+function connect(){
+  ws=new WebSocket("wss://pumpportal.fun/api/data");
+  ws.onopen=()=>{$("live").textContent="live";$("live").classList.add("live");
+    ws.send(JSON.stringify({method:"subscribeNewToken"}));
+    ws.send(JSON.stringify({method:"subscribeTrade"}));};
+  ws.onmessage=e=>{let f;try{f=JSON.parse(e.data)}catch(err){return}handle(f)};
+  ws.onclose=()=>{$("live").textContent="reconnecting…";$("live").classList.remove("live");setTimeout(connect,4000)};
+  ws.onerror=()=>{try{ws.close()}catch(e){}};
+}
+function handle(f){
+  if(!f||!f.mint||!f.pool||f.pool!=="pump")return;
+  const now=Date.now();
+  let m=mints[f.mint];
+  if(!m){m=mints[f.mint]={mint:f.mint,name:f.name||"",symbol:f.symbol||"",firstTs:now,vsol:0,vtok:0,buyers:new Set(),vol:0,verdict:null,prevVsol:[]}}
+  if(f.txType==="create"&&f.vSolInBondingCurve){m.firstTs=now;}
+  if(typeof f.vSolInBondingCurve==="number"){
+    if(m.vsol)m.prevVsol.push({t:now,v:m.vsol});
+    if(m.prevVsol.length>40)m.prevVsol.shift();
+    m.vsol=f.vSolInBondingCurve;
+    m.vtok=f.vTokensInBondingCurve||m.vtok;
+  }
+  if(f.txType==="buy"){m.buyers.add(f.traderPublicKey);m.vol+=f.solAmount||0;buysSeen++;}
+  tradesSeen++;
+  maybeBuy(m,now);
+  checkExits(f.mint,now);
+}
+function price(m){return (m.vtok>0)?(m.vsol/m.vtok):0}
+
+function maybeBuy(m,now){
+  if(m.verdict)return;
+  const age=(now-m.firstTs)/1000;
+  if(age>MAX_AGE){m.verdict={pass:false,why:"aged out"};feed(m,"skip");return}
+  if(age<8)return;
+  if(m.buyers.size<MIN_BUYERS)return;
+  if(positions.length>=MAX_OPEN){m.verdict={pass:false,why:"slot full"};feed(m,"skip");return}
+  if(cash<BUY_USD){m.verdict={pass:false,why:"no cash"};feed(m,"skip");return}
+  if(positions.some(p=>p.mint===m.mint))return;
+  const solIn=BUY_USD/solUsd, net=solIn*(1-FEE);
+  const S=m.vsol,T=m.vtok;
+  const tokens=T*net/(S+net);
+  const ep=S/T;
+  positions.push({mint:m.mint,symbol:m.symbol||"?",name:m.name||"",entryTs:now,entryPrice:ep,tokens,solIn,peak:ep});
+  cash-=BUY_USD;
+  m.verdict={pass:true,why:"buy: "+m.buyers.size+" buyers @ "+ago(m.firstTs)};
+  feed(m,"buy");
+}
+function checkExits(mint,now){
+  const m=mints[mint];if(!m)return;
+  const p=price(m);if(!p)return;
+  for(let i=positions.length-1;i>=0;i--){
+    const pos=positions[i];if(pos.mint!==mint)continue;
+    if(p>pos.peak)pos.peak=p;
+    const pnl=p/pos.entryPrice-1;
+    const held=(now-pos.entryTs)/1000;
+    const past=m.prevVsol.find(x=>x.t<now-8000);
+    let reason=null;
+    if(past&&m.vsol<past.v-4)reason="rug guard (liquidity pull)";
+    else if(pnl>=TP)reason="take profit +120%";
+    else if(pnl<=SL)reason="stop loss −30%";
+    else if(pos.peak>pos.entryPrice&&p<=pos.peak*(1-TRAIL))reason="trailing stop 35%";
+    else if(held>MAX_HOLD)reason="max hold 60m";
+    else if(m.vsol>=VENUE_VSOL+85)reason="graduated";
+    if(reason)sell(i,now,p,reason);
+  }
+}
+function sell(i,now,p,reason){
+  const pos=positions[i];const m=mints[pos.mint];
+  const S=m.vsol,T=m.vtok;
+  const gross=S*pos.tokens/(T+pos.tokens);
+  const net=gross*(1-FEE);
+  const usd=net*solUsd;
+  const cost=pos.solIn*solUsd;
+  const pnlUsd=usd-cost;
+  const pnlPct=net/pos.solIn-1;
+  cash+=usd;
+  positions.splice(i,1);
+  closed.unshift({symbol:pos.symbol,name:pos.name,entryTs:pos.entryTs,exitTs:now,entryPrice:pos.entryPrice,exitPrice:p,pnlUsd,pnlPct,reason});
+  if(reason.indexOf("rug")===0)rugsDodged++;
+  feed(m,"sell");
+}
+function equity(){
+  let eq=cash;
+  for(const pos of positions){const m=mints[pos.mint];if(m){const p=price(m);if(p)eq+=pos.tokens*p*solUsd}}
+  return eq;
+}
+function feed(m,kind){
+  const b=$("feedBody");
+  const tr=document.createElement("tr");
+  const v=m.verdict||{};
+  const chips='<span class="chip '+(v.pass?"ok":"no")+'">'+(v.pass?"PASS":"SKIP")+'</span><span class="chip">'+esc(v.why)+"</span>";
+  tr.innerHTML="<td class=\"wrap\">"+esc(m.symbol)+" <span class='sub'>"+esc(m.name)+"</span></td><td>"+chips+"</td><td>"+(kind==="buy"?"<span class='pos'>BOUGHT $50</span>":kind==="sell"?"<span class='neg'>SOLD</span>":"<span class='sub'>skipped</span>")+"</td>";
+  b.prepend(tr);
+  while(b.children.length>40)b.removeChild(b.lastChild);
+}
+function render(){
+  const eq=equity(), pnl=eq-1000;
+  $("sEq").textContent="$"+fmt(eq);
+  const pe=$("sPnl");pe.textContent=(pnl>=0?"+":"−")+"$"+fmt(Math.abs(pnl));pe.className="v mono "+(pnl>=0?"pos":"neg");
+  const wins=closed.filter(t=>t.pnlUsd>0).length;
+  $("sWin").textContent=closed.length?Math.round(100*wins/closed.length)+"% ("+wins+"/"+closed.length+")":"–";
+  $("sTrades").textContent=positions.length+" / "+closed.length;
+  $("sRugs").textContent=rugsDodged;
+  const ob=$("openBody");
+  if(!positions.length){ob.innerHTML='<tr><td colspan="6" class="sub" style="padding:10px">No open positions.</td></tr>'}
+  else{
+    ob.innerHTML=positions.map(pos=>{const m=mints[pos.mint]||{};const p=price(m)||pos.entryPrice;
+      const pnl=p/pos.entryPrice-1;
+      return "<tr><td class='wrap'>"+esc(pos.symbol)+"</td><td class='mono'>"+ago(pos.entryTs)+"</td><td class='mono'>$"+fmt(pos.entryPrice*solUsd*1e6,3)+"<span class='sub'>/1M tok</span></td><td class='mono'>$"+fmt(p*solUsd*1e6,3)+"<span class='sub'>/1M tok</span></td><td class='mono "+(pnl>=0?"pos":"neg")+"'>"+(pnl>=0?"+":"")+fmt(pnl*100,1)+"%</td><td class='mono'>"+fmt(((pos.peak/pos.entryPrice)-1)*100,0)+"%</td></tr>"}).join("");
+  }
+  const cb=$("closedBody");
+  if(!closed.length){cb.innerHTML='<tr><td colspan="5" class="sub" style="padding:10px">Nothing closed yet.</td></tr>'}
+  else{cb.innerHTML=closed.slice(0,30).map(t=>"<tr><td class='wrap'>"+esc(t.symbol)+"</td><td class='mono'>"+ago(t.exitTs)+"</td><td class='mono'>$"+fmt(t.entryPrice*solUsd*1e6,3)+" → $"+fmt(t.exitPrice*solUsd*1e6,3)+"<span class='sub'>/1M</span></td><td class='mono "+(t.pnlUsd>=0?"pos":"neg")+"'>"+(t.pnlUsd>=0?"+":"−")+"$"+fmt(Math.abs(t.pnlUsd))+" ("+(t.pnlPct>=0?"+":"")+fmt(t.pnlPct*100,0)+"%)</td><td>"+esc(t.reason)+"</td></tr>").join("")}
+  drawEq(eq);
+}
+function drawEq(cur){
+  eqHist.push({t:Date.now(),e:cur});
+  if(eqHist.length>600)eqHist.shift();
+  const c=$("eq"),ctx=c.getContext("2d");
+  const W=c.width=c.offsetWidth*2,H=c.height=240;
+  ctx.clearRect(0,0,W,H);
+  const pts=eqHist;if(pts.length<2)return;
+  const min=Math.min(1000,...pts.map(p=>p.e)),max=Math.max(1000,...pts.map(p=>p.e));
+  const pad=(max-min)*0.15+1;
+  const lo=min-pad,hi=max+pad;
+  ctx.strokeStyle="#5b9dff";ctx.lineWidth=3;ctx.beginPath();
+  pts.forEach((p,i)=>{const x=i/(pts.length-1)*W,y=H-(p.e-lo)/(hi-lo)*H;i?ctx.lineTo(x,y):ctx.moveTo(x,y)});
+  ctx.stroke();
+  ctx.strokeStyle="#2a3140";ctx.setLineDash([6,6]);ctx.beginPath();
+  const y1000=H-(1000-lo)/(hi-lo)*H;ctx.moveTo(0,y1000);ctx.lineTo(W,y1000);ctx.stroke();ctx.setLineDash([]);
+}
+load();
+render();
+setInterval(()=>{render();save()},1000);
+setInterval(()=>{
+  const now=Date.now();
+  for(const k in mints){const m=mints[k];const age=(now-m.firstTs)/1000;
+    if(age>MAX_AGE&&!m.verdict){m.verdict={pass:false,why:"aged out"};feed(m,"skip")}}
+},2000);
+connect();
+</script>
+</body>
+</html>
